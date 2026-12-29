@@ -1,0 +1,47 @@
+name: Publish Foundry module
+on:
+  push:
+    tags: ['v1.0.2']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: release-anbennar-sounds-v1
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v1.0.2
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Check catalog and build module
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/git/trees/c4fd36668e7e02ae87550738df2a7dadae508f9d?recursive=1" > "$RUNNER_TEMP/tree.json"
+          python3 - "$RUNNER_TEMP/tree.json" <<'PY'
+          import json, sys
+          catalog = json.load(open("catalog.json"))
+          tree = json.load(open(sys.argv[1]))
+          paths = {i["path"] for i in tree["tree"] if i["type"]=="blob"}
+          assert not tree["truncated"] and len(paths)==1042 and paths=={i["path"] for i in catalog["tracks"]}
+          assert json.load(open("module.json"))["version"]=="1.0.2"
+          PY
+          git archive --format=zip -9 -o anbennar-sounds-1.0.2.zip HEAD
+          unzip -t anbennar-sounds-1.0.2.zip
+          test "$(unzip -Z1 anbennar-sounds-1.0.2.zip | wc -l)" -eq 6
+      - name: Publish both files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view v1.0.2 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists. Verify its assets in Releases."
+            exit 0
+          fi
+          gh release create v1.0.2 module.json anbennar-sounds-1.0.2.zip \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
+            --title "Ветра Судьбы — Библиотека звуков 1.0.2" \
+            --notes "Foundry VTT 14. 1 042 зацикленных звука, предпрослушивание и перенос на карту. Для установки используйте https://github.com/Excors13/SoundVTT/releases/latest/download/module.json"

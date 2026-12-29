@@ -4,7 +4,7 @@
 
 ## Установка
 
-После публикации добавьте модуль по ссылке `https://github.com/Excors13/anbennar-sounds/releases/latest/download/module.json` и включите его в мире.
+После публикации добавьте модуль по ссылке `https://github.com/Excors13/SoundVTT/releases/latest/download/module.json` и включите его в мире.
 
 Для ручной установки распакуйте ZIP в `Data/modules/anbennar-sounds/`. Файл `module.json` должен находиться непосредственно в этой папке. Перезапустите Foundry и включите модуль.
 

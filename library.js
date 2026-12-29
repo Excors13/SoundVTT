@@ -3,7 +3,7 @@ import { LibraryPanel } from "./panel.js";
 const ID = "anbennar-sounds";
 const LABEL = "Библиотека звуков";
 const TYPE = "AnbennarSound";
-const DEFAULT_ROOT = "https://raw.githubusercontent.com/Excors13/anbennar-sounds/audio-v1/";
+const DEFAULT_ROOT = "https://raw.githubusercontent.com/Excors13/SoundVTT/audio-v1/";
 const gm = () => game.user?.isGM === true;
 const route = path => foundry.utils.getRoute(path);
 let catalog, panel, pending, drag;
