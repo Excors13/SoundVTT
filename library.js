@@ -1,38 +1,44 @@
 import { LibraryPanel } from "./panel.js";
+import { SOURCE, buildCatalog } from "./catalog.js";
 
 const ID = "anbennar-sounds";
 const LABEL = "Библиотека звуков";
 const TYPE = "AnbennarSound";
-const DEFAULT_ROOT = "https://raw.githubusercontent.com/Excors13/SoundVTT/audio-v1/";
 const gm = () => game.user?.isGM === true;
 const route = path => foundry.utils.getRoute(path);
 let catalog, panel, pending, drag;
-function root() {
-  const path = game.settings.get(ID, "baseUrl").trim() || DEFAULT_ROOT;
-  if (!/^https:\/\//i.test(path) && !/^[\w-]+(?:\/[\w.-]+)*\/?$/.test(path))
-    throw Error("Проверьте адрес библиотеки в настройках модуля.");
-  return path.replace(/\/+$/, "") + "/";
-}
-function resolve(path) {
-  return path.startsWith("https://") ? path : route(path);
-}
 function close() {
+  pending?.abort();
   pending = null;
   drag = null;
   panel?.destroy();
   panel = null;
 }
-async function open() {
-  const token = pending = {};
+async function load() {
+  const token = pending = new AbortController();
+  panel.loading();
+  drag=null;
   try {
-    if (!catalog) {
-      const response = await fetch(new URL("catalog.json",import.meta.url));
-      if (!response.ok) throw Error("Каталог не найден.");
-      catalog = await response.json();
+    const picker=foundry.applications.apps.FilePicker.implementation;
+    const result=await buildCatalog(dir=>picker.browse("data",dir),
+      game.settings.get(ID,"extraFolder"),token.signal);
+    if(pending!==token || !gm() || !canvas.ready) return;
+    catalog=result;
+    panel.populate(catalog);
+  } catch(e) {
+    if(token.signal.aborted) return;
+    console.error(ID,e);
+    close();
+    ui.notifications.error("Не удалось прочитать папки. Проверьте права на просмотр файлов.");
+  } finally { if (pending===token) pending=null; }
+}
+function open() {
+    if(!game.modules.has(SOURCE)) {
+      ui.notifications.warn("Установите SoundFx Library и перезапустите Foundry.");
+      return;
     }
-    if (pending !== token || !gm() || !canvas.ready) return;
-    panel = new LibraryPanel(catalog, {
-      close, url: track => resolve(root() + track.path),
+    panel = new LibraryPanel({
+      close, refresh:load, url: track => route(track.path),
       favorites: game.settings.get(ID,"favorites").paths,
       save: paths => game.settings.set(ID,"favorites",{paths}),
       start(event,track) {
@@ -43,10 +49,8 @@ async function open() {
       },
       end() { drag = null; }
     });
-  } catch (e) {
-    console.error(ID,e);
-    if (pending===token) ui.notifications.error("Не удалось открыть библиотеку звуков. Проверьте установку модуля.");
-  } finally { if (pending===token) pending=null; }
+    if(catalog) panel.populate(catalog);
+    else void load();
 }
 function toggle() {
   if (!gm() || !canvas?.ready || !canvas.scene) return false;
@@ -55,10 +59,10 @@ function toggle() {
   return true;
 }
 Hooks.once("init", () => {
-  game.settings.register(ID,"baseUrl",{
-    name:"Папка со звуками", scope:"world",config:true,type:String,default:"",
-    hint:"Пустое поле — GitHub. Можно указать HTTPS-адрес с поддержкой CORS или путь к каталогу в Data, например Sound. Уже размещённые источники сохраняют прежние пути.",
-    onChange:close
+  game.settings.register(ID,"extraFolder",{
+    name:"Мои звуки — папка в Data", scope:"world",config:true,type:String,default:"",
+    hint:"Например, SoundVTT. Все вложенные папки появятся в меню. Для повторяющихся записей создайте подпапку Loops. Оставьте поле пустым для работы только с SoundFx Library.",
+    onChange:()=>{catalog=null;close()}
   });
   game.settings.register(ID,"favorites",{scope:"client",config:false,type:Object,default:{paths:[]}});
   game.keybindings.register(ID,"toggle",{
@@ -76,26 +80,33 @@ Hooks.on("getSceneControlButtons", controls => {
 Hooks.on("canvasTearDown", close);
 Hooks.on("updateUser", user=>{ if (user.id===game.user.id && !gm()) close(); });
 
-// The URL comes exclusively from the installed catalog, never from drag data.
-async function place(c,scene,track,x,y) {
-  const path = root()+track.path;
-  const response = await fetch(resolve(path),{headers:{Range:"bytes=0-3"},signal:AbortSignal.timeout(12000)});
-  if (!response.ok || !response.body) throw Error("HTTP "+response.status);
-  const reader = response.body.getReader();
-  const header = [];
-  try {
-    while (header.length<4) {
-      const {value,done} = await reader.read();
-      if(done) break;
-      header.push(...value.subarray(0,4-header.length));
+// Validate the local source with the browser's decoder, without playing it.
+function checkAudio(path) {
+  return new Promise((resolve,reject)=>{
+    const audio=new Audio();
+    const timeout=setTimeout(()=>finish(false),12000);
+    function finish(ok) {
+      clearTimeout(timeout);
+      audio.onloadedmetadata=audio.onerror=null;
+      audio.removeAttribute("src");
+      audio.load();
+      if(ok) resolve();
+      else reject(Error("Недоступен файл "+path));
     }
-  } finally { void reader.cancel().catch(()=>{}); }
-  if(String.fromCharCode(...header)!=="OggS") throw Error("Ожидался файл OGG");
+    audio.preload="metadata";
+    audio.onloadedmetadata=()=>finish(true);
+    audio.onerror=()=>finish(false);
+    audio.src=route(path);
+  });
+}
+async function place(c,scene,track,x,y) {
+  const {path,repeat}=track;
+  await checkAudio(path);
   if (!gm() || !c.ready || c.scene!==scene) return;
   const distance=Number(scene.grid?.distance)||1;
   const [doc] = await scene.createEmbeddedDocuments("AmbientSound",[{
-    name:track.name,path,x:Math.round(x),y:Math.round(y),radius:distance*(track.stereo?12:5),
-    repeat:true,volume:0.5,walls:true,easing:true,hidden:false
+    name:track.name,path,x:Math.round(x),y:Math.round(y),radius:distance*(repeat?12:5),
+    repeat,volume:0.5,walls:true,easing:true,hidden:false
   }]);
   if(!doc) throw Error("Источник не создан");
   if(gm() && c.ready && c.scene===scene) c.sounds?.activate();
@@ -110,7 +121,7 @@ Hooks.on("dropCanvasData",(c,data)=>{
   panel.stop();
   void place(c,scene,track,data.x,data.y).catch(e=>{
     console.error(ID,e);
-    ui.notifications.error("Не удалось разместить звук. Проверьте доступ к OGG и адрес папки в настройках модуля.");
+    ui.notifications.error("Не удалось разместить звук. Проверьте файл и права на изменение сцены.");
   });
   return false;
 });
