@@ -2,7 +2,7 @@
   "id": "anbennar-sounds",
   "title": "Ветра Судьбы — Библиотека звуков",
   "description": "Окно мастера для SoundFx Library. Поиск, локальное прослушивание и перенос звуков на сцену. Можно подключить свою папку из Data.",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "relationships": {
     "requires": [{
       "id": "soundfxlibrary",
@@ -25,5 +25,5 @@
   "readme": "README.md",
   "url": "https://github.com/Excors13/SoundVTT",
   "manifest": "https://github.com/Excors13/SoundVTT/releases/latest/download/module.json",
-  "download": "https://github.com/Excors13/SoundVTT/releases/download/v2.0.0/anbennar-sounds-2.0.0.zip"
+  "download": "https://github.com/Excors13/SoundVTT/releases/download/v2.0.1/anbennar-sounds-2.0.1.zip"
 }

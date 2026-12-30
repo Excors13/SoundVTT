@@ -55,6 +55,7 @@ export class LibraryPanel {
     this.stop();
   }
   loading() {
+    this.cancelDrag?.();
     this.stop();
     this.tracks=null;
     this.$(".refresh").disabled=true;
@@ -106,7 +107,75 @@ export class LibraryPanel {
     this.fit=()=>move(host.offsetLeft,host.offsetTop);
     window.addEventListener("resize",this.fit);
   }
+  startDrag(event,track) {
+    if(event.button!==0 || !event.isPrimary || this.cancelDrag) return;
+    const placement=this.actions.start(track);
+    if(!placement) return;
+    const row=event.currentTarget;
+    const pointer=event.pointerId;
+    const listeners=new AbortController();
+    const options={capture:true,signal:listeners.signal};
+    let badge;
+    const cancel=this.cancelDrag=()=>{
+      listeners.abort();
+      this.cancelDrag=null;
+      badge?.remove();
+      row.classList.remove("dragging");
+      if(row.hasPointerCapture(pointer)) row.releasePointerCapture(pointer);
+    };
+    const fail=error=>{
+      console.error("SoundVTT",error);
+      ui.notifications.error("Не удалось создать источник звука. "+error.message);
+    };
+    const moved=e=>Math.hypot(e.clientX-event.clientX,e.clientY-event.clientY)>=5;
+    window.addEventListener("pointermove",e=>{
+      if(e.pointerId!==pointer) return;
+      if(!(e.buttons&1)) return cancel();
+      if(!badge && !moved(e)) return;
+      e.stopPropagation();
+      try {
+        if(!badge) {
+          // Delay capture until movement so normal play and favourite clicks still work.
+          row.setPointerCapture(pointer);
+          row.classList.add("dragging");
+          badge=document.createElement("div");
+          badge.id="anbennar-sounds-drag";
+          badge.style.cssText="position:fixed;pointer-events:none;z-index:2147483647;max-width:260px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:7px 12px;border-radius:6px;border:1px solid currentColor;background:#191c20;font:600 14px/1.3 sans-serif;box-shadow:0 3px 14px #0008";
+          document.body.append(badge);
+        }
+        const valid=placement.target(e);
+        badge.textContent=(valid?"＋ ":"↗ На карту · ")+track.name;
+        badge.style.color=valid?"#97e4c5":"#efca8b";
+        badge.style.left=Math.max(0,Math.min(innerWidth-badge.offsetWidth-5,e.clientX+16))+"px";
+        badge.style.top=(e.clientY>50?e.clientY-45:e.clientY+16)+"px";
+      } catch(error) { cancel();fail(error); }
+    },options);
+    window.addEventListener("pointerup",e=>{
+      if(e.pointerId!==pointer) return;
+      if(!badge && !moved(e)) return cancel();
+      e.preventDefault();
+      e.stopPropagation();
+      cancel();
+      try {
+        const point=placement.target(e);
+        if(point) void placement.place(point).catch(fail);
+        else ui.notifications.warn("Отпустите ЛКМ над картой, вне окон и панелей.");
+      } catch(error) { fail(error); }
+    },options);
+    const interrupted=e=>{if(e.pointerId===pointer)cancel()};
+    window.addEventListener("pointercancel",interrupted,options);
+    row.addEventListener("lostpointercapture",interrupted,options);
+    window.addEventListener("blur",cancel,{signal:listeners.signal});
+    window.addEventListener("keydown",e=>{
+      if(e.key!=="Escape")return;
+      e.preventDefault();e.stopPropagation();cancel();
+    },options);
+  }
+  placed(name) {
+    if(!this.audio) this.$(".current b").textContent="Источник создан · "+name;
+  }
   draw() {
+    this.cancelDrag?.();
     if(!this.tracks) return;
     const $=this.$;
     const query=norm($(".search input").value.trim());
@@ -141,10 +210,9 @@ export class LibraryPanel {
     const frag=document.createDocumentFragment();
     for(const i of ids) {
       const t=this.tracks[i],row=document.createElement("article");
-      row.draggable=true;row.dataset.i=i;
-      row.title=[t.name,decodeURIComponent(t.path),"Перетащите на сцену"].join("\n");
-      row.ondragstart=e=>this.actions.start(e,t);
-      row.ondragend=this.actions.end;
+      row.dataset.i=i;
+      row.title=[t.name,decodeURIComponent(t.path),"Зажмите ЛКМ и перетащите на карту"].join("\n");
+      row.onpointerdown=e=>this.startDrag(e,t);
       const play=button("▶","Прослушать · "+t.name,()=>this.play(i));
       play.className="play";
       const desc=document.createElement("div");
@@ -210,13 +278,14 @@ export class LibraryPanel {
     const a=this.audio;
     this.audio=null;this.current=null;
     if(a){a.onerror=a.ontimeupdate=a.onloadedmetadata=a.onended=null;a.pause();a.removeAttribute("src");a.load()}
-    this.$(".current b").textContent="Перетащите звук на сцену";
+    this.$(".current b").textContent="Зажмите ЛКМ и перетащите звук на карту";
     this.$(".stop").disabled=true;
     this.$(".seek").disabled=true;
     this.$(".seek").value=0;
     this.$("output").textContent="0:00";this.highlight();
   }
   destroy() {
+    this.cancelDrag?.();
     window.removeEventListener("resize",this.fit);
     this.stop();this.host.remove();
   }

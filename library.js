@@ -3,21 +3,18 @@ import { SOURCE, buildCatalog } from "./catalog.js";
 
 const ID = "anbennar-sounds";
 const LABEL = "Библиотека звуков";
-const TYPE = "AnbennarSound";
 const gm = () => game.user?.isGM === true;
 const route = path => foundry.utils.getRoute(path);
-let catalog, panel, pending, drag;
+let catalog, panel, pending;
 function close() {
   pending?.abort();
   pending = null;
-  drag = null;
   panel?.destroy();
   panel = null;
 }
 async function load() {
   const token = pending = new AbortController();
   panel.loading();
-  drag=null;
   try {
     const picker=foundry.applications.apps.FilePicker.implementation;
     const result=await buildCatalog(dir=>picker.browse("data",dir),
@@ -41,13 +38,7 @@ function open() {
       close, refresh:load, url: track => route(track.path),
       favorites: game.settings.get(ID,"favorites").paths,
       save: paths => game.settings.set(ID,"favorites",{paths}),
-      start(event,track) {
-        if (!gm() || !canvas.ready || !canvas.scene || !event.dataTransfer) return event.preventDefault();
-        drag = {key:foundry.utils.randomID(), track, scene:canvas.scene};
-        event.dataTransfer.effectAllowed = "copy";
-        event.dataTransfer.setData("text/plain",JSON.stringify({type:TYPE,key:drag.key}));
-      },
-      end() { drag = null; }
+      start: beginPlacement
     });
     if(catalog) panel.populate(catalog);
     else void load();
@@ -80,48 +71,50 @@ Hooks.on("getSceneControlButtons", controls => {
 Hooks.on("canvasTearDown", close);
 Hooks.on("updateUser", user=>{ if (user.id===game.user.id && !gm()) close(); });
 
-// Validate the local source with the browser's decoder, without playing it.
-function checkAudio(path) {
-  return new Promise((resolve,reject)=>{
-    const audio=new Audio();
-    const timeout=setTimeout(()=>finish(false),12000);
-    function finish(ok) {
-      clearTimeout(timeout);
-      audio.onloadedmetadata=audio.onerror=null;
-      audio.removeAttribute("src");
-      audio.load();
-      if(ok) resolve();
-      else reject(Error("Недоступен файл "+path));
+// Capture the viewed scene and level at mouse-down. No native drop hook is needed.
+function beginPlacement(track) {
+  const {scene,level}=canvas;
+  const levelId=level?.id;
+  const source=panel;
+  const active=()=>gm() && canvas.ready && scene && canvas.scene===scene &&
+    canvas.level?.id===levelId && panel===source;
+  if(!active()) return;
+
+  function target({clientX,clientY}) {
+    if(!active()) return null;
+    // Pointer capture keeps event.target on the row even over the board.
+    const hit=document.elementFromPoint(clientX,clientY);
+    const board=document.getElementById("board") ?? canvas.app?.canvas ?? canvas.app?.view;
+    if(!hit || !board || (hit!==board && !board.contains(hit))) return null;
+    const {x,y}=canvas.canvasCoordinatesFromClient({x:clientX,y:clientY});
+    if(!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    const rect=canvas.dimensions?.rect;
+    if(rect?.contains && !rect.contains(x,y)) return null;
+    return {x:Math.round(x),y:Math.round(y)};
+  }
+
+  async function place(point) {
+    if(!active()) return;
+    source.stop();
+    const {name,path,repeat}=track;
+    const distance=Number(scene.grid?.distance)||1;
+    const data={...point,name,path,radius:distance*(repeat?12:5),repeat,
+      volume:0.5,walls:true,easing:true,hidden:false};
+    if(levelId) {
+      data.levels=[levelId];
+      const elevation=level.clampElevation?.(0);
+      if(Number.isFinite(elevation)) data.elevation=elevation;
     }
-    audio.preload="metadata";
-    audio.onloadedmetadata=()=>finish(true);
-    audio.onerror=()=>finish(false);
-    audio.src=route(path);
-  });
+    // Use the catalog path verbatim. Preview decoding must never block placement.
+    const [doc]=await scene.createEmbeddedDocuments("AmbientSound",[data]);
+    if(!doc) throw Error("Foundry отклонил создание источника.");
+    if(!active()) return;
+    source.placed(name);
+    try { await canvas.sounds?.activate(); }
+    catch(error) {
+      console.warn(ID,error);
+      ui.notifications.warn("Источник создан. Откройте слой звуков для настройки.");
+    }
+  }
+  return {target,place};
 }
-async function place(c,scene,track,x,y) {
-  const {path,repeat}=track;
-  await checkAudio(path);
-  if (!gm() || !c.ready || c.scene!==scene) return;
-  const distance=Number(scene.grid?.distance)||1;
-  const [doc] = await scene.createEmbeddedDocuments("AmbientSound",[{
-    name:track.name,path,x:Math.round(x),y:Math.round(y),radius:distance*(repeat?12:5),
-    repeat,volume:0.5,walls:true,easing:true,hidden:false
-  }]);
-  if(!doc) throw Error("Источник не создан");
-  if(gm() && c.ready && c.scene===scene) c.sounds?.activate();
-}
-Hooks.on("dropCanvasData",(c,data)=>{
-  if (data?.type!==TYPE) return;
-  if (!gm() || !panel || !drag || data.key!==drag.key || !c.ready || c.scene!==drag.scene) return false;
-  const {scene,track} = drag;
-  drag=null;
-  if(!Number.isFinite(data.x) || !Number.isFinite(data.y)) return false;
-  if(c.dimensions?.rect && !c.dimensions.rect.contains(data.x,data.y)) return false;
-  panel.stop();
-  void place(c,scene,track,data.x,data.y).catch(e=>{
-    console.error(ID,e);
-    ui.notifications.error("Не удалось разместить звук. Проверьте файл и права на изменение сцены.");
-  });
-  return false;
-});
